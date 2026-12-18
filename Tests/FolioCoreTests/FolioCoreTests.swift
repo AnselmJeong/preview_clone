@@ -147,6 +147,23 @@ import Testing
         #expect(excerpt.contains("<document_excerpts>"))
     }
 
+    @Test func contextWithPrintedPageNumbers() {
+        let pages = (1...4).map { "page \($0)" }
+        let b = ContextBuilder(documentTitle: "T", pages: pages, outline: [], budgetChars: 100_000,
+                               responseLanguage: "English", customPrompt: "", pageLabels: ["i", "ii", "1", "2"])
+        let prompt = b.systemPrompt(currentPage: 3, relevantPages: [])
+        #expect(prompt.contains("[p.1] (printed page i)"))
+        #expect(prompt.contains("[p.3] (printed page 1)"))
+        #expect(prompt.contains("printed page"))
+        let plain = ContextBuilder(documentTitle: "T", pages: pages, outline: [], budgetChars: 100_000,
+                                   responseLanguage: "English", customPrompt: "")
+        #expect(!plain.systemPrompt(currentPage: 1, relevantPages: []).contains("printed page"))
+        #expect(ContextBuilder.messagePreamble(currentPage: 3, quoted: nil, printedPage: "1")
+            .hasPrefix("(Currently viewing page 3, printed page 1.)"))
+        #expect(ContextBuilder.messagePreamble(currentPage: 3, quoted: nil, printedPage: "3")
+            .hasPrefix("(Currently viewing page 3.)"))
+    }
+
     @Test func markdownExport() {
         let conv = ConversationRecord(documentID: "d", title: "c", provider: "claudeCode", model: "sonnet")
         let msgs = [

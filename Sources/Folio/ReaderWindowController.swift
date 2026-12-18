@@ -189,8 +189,11 @@ final class ReaderWindowController: NSWindowController, NSWindowDelegate, NSTool
             DispatchQueue.main.async { [weak self] in self?.readerDocument?.close() }
             return
         }
-        pdfView.document = doc
+        // The delegate hands out page objects (`classForPage`), so it has to be set before
+        // any page is loaded.
         doc.delegate = self
+        setUpNumbering(for: doc)
+        pdfView.document = doc
         sidebarModel.toc = TOCNode.build(from: doc.outlineRoot, in: doc)
         if sidebarModel.toc.isEmpty { sidebarModel.tab = .thumbnails }
         refreshHighlights()
@@ -256,6 +259,7 @@ final class ReaderWindowController: NSWindowController, NSWindowDelegate, NSTool
     private func applyRecord(_ rec: DocumentRecord) {
         let first = documentRecord == nil
         documentRecord = rec
+        numbering?.useStored(for: rec.id)
         if first { chatModel.documentResolved(rec) }
         if let pending = pendingConversationID {
             pendingConversationID = nil
@@ -298,8 +302,9 @@ final class ReaderWindowController: NSWindowController, NSWindowDelegate, NSTool
         let pageIndex = pdfView.currentPage.map { pdfView.document?.index(for: $0) ?? 0 } ?? 0
         let scale = pdfView.scaleFactor
         let auto = pdfView.autoScales
-        pdfView.document = doc
         doc.delegate = self
+        setUpNumbering(for: doc)
+        pdfView.document = doc
         if !auto { pdfView.scaleFactor = scale }
         if let page = doc.page(at: min(pageIndex, max(0, doc.pageCount - 1))) { pdfView.go(to: page) }
         sidebarModel.toc = TOCNode.build(from: doc.outlineRoot, in: doc)
@@ -325,6 +330,63 @@ final class ReaderWindowController: NSWindowController, NSWindowDelegate, NSTool
             try? store.savePageText(documentID: rec.id, pages: pages)
         }
     }
+
+    // MARK: - Printed page numbers
+
+    /// How the pages of the open document are numbered: its page labels, or the numbers
+    /// printed on the pages.
+    private(set) var numbering: PageNumbering?
+
+    private func setUpNumbering(for doc: PDFDocument) {
+        let numbering = PageNumbering.of(doc)
+        self.numbering = numbering
+        numbering.onChange = { [weak self] in self?.pageLabelsChanged() }
+        if let id = documentRecord?.id { numbering.useStored(for: id) }
+        pageLabelsChanged()
+        Task { [weak numbering] in await numbering?.detectInBackground() }
+    }
+
+    private func pageLabelsChanged() {
+        sidebarModel.pageLabels = numbering?.labels ?? []
+        updateSubtitle()
+    }
+
+    /// The printed number of a page, by index.
+    func pageLabel(at index: Int) -> String {
+        numbering?.label(at: index) ?? "\(index + 1)"
+    }
+
+    /// Printed page numbers for the AI context, by index, if any differs from the position.
+    var printedPageLabels: [String]? {
+        guard let numbering, numbering.differsFromPositions else { return nil }
+        return numbering.labels
+    }
+
+    @objc func setPageNumberPrompt(_ sender: Any?) {
+        guard let window, let numbering, !numbering.hasLabels, let page = pdfView.currentPage,
+              let doc = pdfView.document else { return }
+        let index = doc.index(for: page)
+        let alert = NSAlert()
+        alert.messageText = "현재 페이지 번호 지정"
+        alert.informativeText = "이 페이지(파일의 \(index + 1)번째 쪽)에 인쇄된 번호를 입력하세요. 나머지 페이지 번호가 그에 맞춰집니다. 비워 두면 자동 인식으로 돌아갑니다."
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 120, height: 24))
+        field.stringValue = Int(numbering.label(at: index)) != nil ? numbering.label(at: index) : ""
+        alert.accessoryView = field
+        alert.addButton(withTitle: "지정")
+        alert.addButton(withTitle: "취소")
+        alert.window.initialFirstResponder = field
+        alert.beginSheetModal(for: window) { [weak self] resp in
+            guard resp == .alertFirstButtonReturn, let self, let numbering = self.numbering else { return }
+            let text = field.stringValue.trimmingCharacters(in: .whitespaces)
+            if text.isEmpty {
+                numbering.setNumber(nil, ofPage: index)
+            } else if let number = Int(text) {
+                numbering.setNumber(number, ofPage: index)
+            }
+        }
+    }
+
+    nonisolated func classForPage() -> AnyClass { NumberedPage.self }
 
     // MARK: - Chat host
 
@@ -385,7 +447,11 @@ final class ReaderWindowController: NSWindowController, NSWindowDelegate, NSTool
 
     private func updateSubtitle() {
         guard let doc = pdfView.document else { return }
-        window?.subtitle = doc.pageCount > 0 ? "\(currentPageNumber) / \(doc.pageCount)" : ""
+        guard doc.pageCount > 0 else { window?.subtitle = ""; return }
+        let position = currentPageNumber
+        let label = pageLabel(at: position - 1)
+        window?.subtitle = label == "\(position)" ? "\(position) / \(doc.pageCount)"
+            : "p. \(label)  (\(position) / \(doc.pageCount))"
     }
 
     private func schedulePositionSave() {
@@ -624,16 +690,26 @@ final class ReaderWindowController: NSWindowController, NSWindowDelegate, NSTool
         guard let window, let doc = pdfView.document else { return }
         let alert = NSAlert()
         alert.messageText = "페이지로 이동"
-        alert.informativeText = "1–\(doc.pageCount)"
+        let printed = numbering?.differsFromPositions == true
+        alert.informativeText = printed
+            ? "인쇄된 페이지 번호(예: \(pageLabel(at: 0)), \(pageLabel(at: doc.pageCount - 1)))를 입력하세요. #을 붙이면 파일 안의 순서(#1–#\(doc.pageCount))로 이동합니다."
+            : "1–\(doc.pageCount)"
         let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 120, height: 24))
-        field.stringValue = "\(currentPageNumber)"
+        field.stringValue = pageLabel(at: currentPageNumber - 1)
         alert.accessoryView = field
         alert.addButton(withTitle: "이동")
         alert.addButton(withTitle: "취소")
         alert.window.initialFirstResponder = field
         alert.beginSheetModal(for: window) { [weak self] resp in
-            guard resp == .alertFirstButtonReturn, let n = Int(field.stringValue.trimmingCharacters(in: .whitespaces)) else { return }
-            self?.goToPage(n)
+            guard resp == .alertFirstButtonReturn, let self else { return }
+            let text = field.stringValue.trimmingCharacters(in: .whitespaces)
+            if text.hasPrefix("#"), let n = Int(text.dropFirst()) {
+                self.goToPage(n)
+            } else if let index = self.numbering?.index(ofLabel: text) {
+                self.goToPage(index + 1)
+            } else if let n = Int(text) {
+                self.goToPage(n)
+            }
         }
     }
 
@@ -954,6 +1030,7 @@ final class ReaderWindowController: NSWindowController, NSWindowDelegate, NSTool
         switch item.action {
         case #selector(goPreviousPage(_:)), #selector(goNextPage(_:)), #selector(goFirstPage(_:)), #selector(goLastPage(_:)):
             return !textInputFocused
+        case #selector(setPageNumberPrompt(_:)): return numbering?.hasLabels == false
         case #selector(goBack(_:)): return pdfView.canGoBack
         case #selector(goForward(_:)): return pdfView.canGoForward
         case #selector(setDisplayModeFromMenu(_:)):

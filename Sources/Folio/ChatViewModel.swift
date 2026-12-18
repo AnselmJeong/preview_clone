@@ -301,7 +301,8 @@ final class ChatViewModel: ObservableObject {
         let pages = host.pageTexts()
         let builder = ContextBuilder(documentTitle: host.documentTitle, pages: pages, outline: host.outlineEntries,
                                      budgetChars: AppSettings.contextChars(for: provider),
-                                     responseLanguage: AppSettings.responseLanguage, customPrompt: AppSettings.customPrompt)
+                                     responseLanguage: AppSettings.responseLanguage, customPrompt: AppSettings.customPrompt,
+                                     pageLabels: host.printedPageLabels)
         let relevant = builder.fitsWhole ? [] :
             ((try? store.searchPages(documentID: documentID, query: text + " " + (userMessage.quotedText ?? ""), limit: 8)) ?? [])
         let system = builder.systemPrompt(currentPage: host.currentPageNumber, relevantPages: relevant)
@@ -353,7 +354,9 @@ final class ChatViewModel: ObservableObject {
             }
             var text = m.content
             if m.role == .user {
-                text = ContextBuilder.messagePreamble(currentPage: m.pageRef ?? 1, quoted: m.quotedText) + m.content
+                let page = m.pageRef ?? 1
+                text = ContextBuilder.messagePreamble(currentPage: page, quoted: m.quotedText,
+                                                      printedPage: host?.printedPageLabels?[safe: page - 1]) + m.content
                 if m.content.isEmpty && !images.isEmpty { text += "이 이미지를 설명해줘." }
             }
             turns.append(ChatTurn(role: m.role, text: text, images: images))
@@ -521,4 +524,8 @@ final class ChatViewModel: ObservableObject {
     func openSettings() {
         (NSApp.delegate as? AppDelegate)?.showSettings(nil)
     }
+}
+
+private extension Array {
+    subscript(safe index: Int) -> Element? { indices.contains(index) ? self[index] : nil }
 }
