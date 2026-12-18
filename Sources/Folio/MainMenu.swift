@@ -140,6 +140,7 @@ enum MainMenu {
         m.addItem(item("앞으로", #selector(ReaderWindowController.goForward(_:)), "]"))
         m.addItem(.separator())
         m.addItem(item("페이지로 이동…", #selector(ReaderWindowController.goToPagePrompt(_:)), "g", [.command, .option]))
+        m.addItem(item("현재 페이지 번호 지정…", #selector(ReaderWindowController.setPageNumberPrompt(_:)), ""))
         return m
     }
 

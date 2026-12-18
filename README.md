@@ -60,3 +60,4 @@ Resources           Info.plist, 채팅 렌더러(markdown-it, KaTeX)
 ```
 
 서드파티: [markdown-it](https://github.com/markdown-it/markdown-it) (MIT), [KaTeX](https://katex.org) (MIT). 라이선스는 `Resources/ChatRenderer/`에 있습니다.
+링크 미리보기, 페이지 참조 인식, 인쇄된 페이지 번호 코드는 [Leser](https://github.com/stefanradermacher/leser) (Apache-2.0, © Stefan Radermacher)에서 가져와 고쳤습니다. 라이선스와 NOTICE는 `LICENSES/`에 있습니다.

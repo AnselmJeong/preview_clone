@@ -20,22 +20,37 @@ public struct ContextBuilder {
     public var budgetChars: Int
     public var responseLanguage: String
     public var customPrompt: String
+    /// Page numbers as printed on the pages, by index, when they differ from the positions
+    /// (front matter, or a book's page labels); nil otherwise.
+    public var pageLabels: [String]?
 
     public init(documentTitle: String, pages: [String], outline: [OutlineEntry], budgetChars: Int,
-                responseLanguage: String, customPrompt: String) {
+                responseLanguage: String, customPrompt: String, pageLabels: [String]? = nil) {
         self.documentTitle = documentTitle
         self.pages = pages
         self.outline = outline
         self.budgetChars = budgetChars
         self.responseLanguage = responseLanguage
         self.customPrompt = customPrompt
+        self.pageLabels = pageLabels
     }
 
     public var totalChars: Int { pages.reduce(0) { $0 + $1.count } }
     public var fitsWhole: Bool { totalChars <= budgetChars }
 
-    static func pageBlock(_ n: Int, _ text: String) -> String {
-        "[p.\(n)]\n\(text.trimmingCharacters(in: .whitespacesAndNewlines))\n"
+    static func pageBlock(_ n: Int, _ text: String, printed: String? = nil) -> String {
+        let head = printed.map { "[p.\(n)] (printed page \($0))" } ?? "[p.\(n)]"
+        return "\(head)\n\(text.trimmingCharacters(in: .whitespacesAndNewlines))\n"
+    }
+
+    /// The printed number of page `n` (1-based), if it differs from `n`.
+    func printedLabel(_ n: Int) -> String? {
+        guard let pageLabels, pageLabels.indices.contains(n - 1), pageLabels[n - 1] != "\(n)" else { return nil }
+        return pageLabels[n - 1]
+    }
+
+    func block(_ n: Int) -> String {
+        Self.pageBlock(n, pages[n - 1], printed: printedLabel(n))
     }
 
     /// - Parameters:
@@ -52,6 +67,14 @@ public struct ContextBuilder {
         Reply in \(responseLanguage) unless the user asks otherwise.
 
         """
+        if pageLabels != nil {
+            s += """
+            \n[p.N] counts the pages of the file from 1. Where the number printed on a page differs, \
+            it is given after the marker as "(printed page X)". When the user names a page number, \
+            they most likely mean the printed one; still always cite with the file position [p.N].
+
+            """
+        }
         if !customPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             s += "\nAdditional instructions from the user:\n\(customPrompt)\n"
         }
@@ -66,7 +89,7 @@ public struct ContextBuilder {
 
         if fitsWhole {
             s += "\n<document>\n"
-            for (i, t) in pages.enumerated() { s += Self.pageBlock(i + 1, t) }
+            for i in pages.indices { s += block(i + 1) }
             s += "</document>\n"
             return s
         }
@@ -91,14 +114,15 @@ public struct ContextBuilder {
         s += "\nThe document is too long to include in full. These excerpts were selected: pages "
         s += included.map(String.init).joined(separator: ", ")
         s += ". If you need other pages, tell the user which pages to look at.\n<document_excerpts>\n"
-        for p in included { s += Self.pageBlock(p, pages[p - 1]) }
+        for p in included { s += block(p) }
         s += "</document_excerpts>\n"
         return s
     }
 
     /// Short per-message context line.
-    public static func messagePreamble(currentPage: Int, quoted: String?) -> String {
-        var s = "(Currently viewing page \(currentPage).)\n"
+    public static func messagePreamble(currentPage: Int, quoted: String?, printedPage: String? = nil) -> String {
+        let printed = printedPage.flatMap { $0 == "\(currentPage)" ? nil : ", printed page \($0)" } ?? ""
+        var s = "(Currently viewing page \(currentPage)\(printed).)\n"
         if let q = quoted?.trimmingCharacters(in: .whitespacesAndNewlines), !q.isEmpty {
             s += "Selected passage:\n<quote>\n\(q)\n</quote>\n"
         }

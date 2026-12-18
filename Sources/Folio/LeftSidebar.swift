@@ -67,11 +67,17 @@ final class SidebarModel: ObservableObject {
     @Published var searchQuery = ""
     @Published var searching = false
     @Published var currentHit: Int?
+    /// Printed page numbers by index (see `PageNumbering`).
+    @Published var pageLabels: [String] = []
     weak var pdfView: PDFView?
 
     var onSelectTOC: ((TOCNode) -> Void)?
     var onSelectHighlight: ((HighlightItem) -> Void)?
     var onSelectHit: ((Int) -> Void)?
+
+    func label(_ index: Int) -> String {
+        pageLabels.indices.contains(index) ? pageLabels[index] : "\(index + 1)"
+    }
 }
 
 struct LeftSidebarView: View {
@@ -107,7 +113,7 @@ struct LeftSidebarView: View {
                             Text(node.title).lineLimit(2)
                             Spacer(minLength: 4)
                             if let p = node.pageIndex {
-                                Text("\(p + 1)").foregroundStyle(.secondary).monospacedDigit()
+                                Text(model.label(p)).foregroundStyle(.secondary).monospacedDigit()
                             }
                         }
                         .contentShape(Rectangle())
@@ -132,7 +138,7 @@ struct LeftSidebarView: View {
                             if let note = h.note, !note.isEmpty {
                                 Text(note).font(.caption).foregroundStyle(.secondary).lineLimit(2)
                             }
-                            Text("p.\(h.pageIndex + 1)").font(.caption2).foregroundStyle(.tertiary)
+                            Text("p.\(model.label(h.pageIndex))").font(.caption2).foregroundStyle(.tertiary)
                         }
                     }
                     .contentShape(Rectangle())
@@ -157,7 +163,7 @@ struct LeftSidebarView: View {
                         HStack(alignment: .top) {
                             Text(hit.context).lineLimit(3).font(.callout)
                             Spacer(minLength: 4)
-                            Text("\(hit.pageIndex + 1)").foregroundStyle(.secondary).monospacedDigit()
+                            Text(model.label(hit.pageIndex)).foregroundStyle(.secondary).monospacedDigit()
                         }
                         .padding(.vertical, 1)
                         .background(model.currentHit == hit.id ? Color.accentColor.opacity(0.15) : Color.clear)

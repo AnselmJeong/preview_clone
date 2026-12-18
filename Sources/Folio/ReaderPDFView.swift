@@ -64,14 +64,104 @@ final class ReaderPDFView: PDFView {
         wantsLayer = true
         layerUsesCoreImageFilters = true
         if nightMode {
-            let invert = CIFilter(name: "CIColorInvert")!
-            let hue = CIFilter(name: "CIHueAdjust")!
-            hue.setValue(Double.pi, forKey: kCIInputAngleKey)
-            contentFilters = [invert, hue]
+            contentFilters = Self.nightFilters()
             backgroundColor = NSColor(white: 0.85, alpha: 1)  // inverted → dark gray
         } else {
             contentFilters = []
             backgroundColor = NSColor.windowBackgroundColor
+        }
+    }
+
+    /// Inverts lightness but keeps hues, for night mode (also used by link previews).
+    static func nightFilters() -> [CIFilter] {
+        let invert = CIFilter(name: "CIColorInvert")!
+        let hue = CIFilter(name: "CIHueAdjust")!
+        hue.setValue(Double.pi, forKey: kCIInputAngleKey)
+        return [invert, hue]
+    }
+
+    // MARK: Link previews and page references
+
+    /// Shows where a link or page reference leads while the pointer rests on it.
+    private lazy var linkPreview = LinkPreview(view: self)
+    /// Page references in the text, like "(see page 12)", found while the pointer passes them.
+    private var pageReferences: PageReferences?
+    /// The page reference a click started on, followed if the click ends on it too.
+    private var clickedReference: (page: PDFPage, reference: PageReferences.Reference)?
+
+    /// The page reference in the text at a point of the view.
+    func pageReference(at location: NSPoint) -> (page: PDFPage, reference: PageReferences.Reference)? {
+        guard let document, let page = page(for: location, nearest: false) else { return nil }
+        if pageReferences?.document !== document
+            || pageReferences?.numberingRevision != pageReferences?.numbering.revision {
+            pageReferences = PageReferences(document: document)
+        }
+        guard let reference = pageReferences?.reference(at: convert(location, to: page), on: page)
+        else { return nil }
+        return (page, reference)
+    }
+
+    func closeLinkPreview() { linkPreview.close() }
+
+    override func mouseMoved(with event: NSEvent) {
+        super.mouseMoved(with: event)
+        guard !isCapturing else { return }
+        let location = convert(event.locationInWindow, from: nil)
+        linkPreview.pointerMoved(to: location)
+        if pageReference(at: location) != nil { NSCursor.pointingHand.set() }
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        super.mouseExited(with: event)
+        linkPreview.pointerLeft()
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        linkPreview.close()
+        let location = convert(event.locationInWindow, from: nil)
+        let plainClick = event.clickCount == 1
+            && event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty
+        clickedReference = plainClick ? pageReference(at: location) : nil
+        super.mouseDown(with: event)
+        // PDFKit may follow the mouse until it is released before returning.
+        if clickedReference != nil, NSEvent.pressedMouseButtons & 1 == 0, let window {
+            followClickedReference(endingAt: convert(window.mouseLocationOutsideOfEventStream, from: nil))
+        }
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        super.mouseUp(with: event)
+        followClickedReference(endingAt: convert(event.locationInWindow, from: nil))
+    }
+
+    /// Goes to the page a reference names if a click on it ends there without selecting text.
+    private func followClickedReference(endingAt location: NSPoint) {
+        guard let clicked = clickedReference else { return }
+        clickedReference = nil
+        guard let (page, reference) = pageReference(at: location), page === clicked.page,
+              reference.location == clicked.reference.location,
+              currentSelection?.string?.isEmpty ?? true,
+              let target = document?.page(at: reference.target)
+        else { return }
+        go(to: target)
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        linkPreview.close()
+        super.scrollWheel(with: event)
+    }
+
+    @objc private func pinPreviewFromMenu(_ sender: NSMenuItem) {
+        guard let item = sender.representedObject as? PinRequest else { return }
+        linkPreview.pin(item.destination, near: item.screenPoint)
+    }
+
+    private final class PinRequest: NSObject {
+        let destination: PDFDestination
+        let screenPoint: NSPoint
+        init(destination: PDFDestination, screenPoint: NSPoint) {
+            self.destination = destination
+            self.screenPoint = screenPoint
         }
     }
 
@@ -174,6 +264,7 @@ final class ReaderPDFView: PDFView {
     /// Single-key reading shortcuts, active only while the page view has focus (so the find field
     /// and chat composer keep their own arrow keys and letters).
     override func keyDown(with event: NSEvent) {
+        linkPreview.close()
         let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
         guard mods.isEmpty, let key = event.charactersIgnoringModifiers?.unicodeScalars.first else {
             super.keyDown(with: event)
@@ -240,6 +331,18 @@ final class ReaderPDFView: PDFView {
         let base = super.menu(for: event) ?? NSMenu()
         let menu = NSMenu()
         let point = convert(event.locationInWindow, from: nil)
+        linkPreview.close()
+
+        if let destination = linkPreview.place(at: point) {
+            let item = NSMenuItem(title: "미리보기 고정", action: #selector(pinPreviewFromMenu(_:)), keyEquivalent: "")
+            item.target = self
+            item.image = NSImage(systemSymbolName: "pin", accessibilityDescription: nil)
+            item.representedObject = PinRequest(
+                destination: destination,
+                screenPoint: window?.convertPoint(toScreen: event.locationInWindow) ?? NSEvent.mouseLocation)
+            menu.addItem(item)
+            menu.addItem(.separator())
+        }
 
         if let annotation = highlightAnnotation(at: point) {
             menuAnnotation = annotation
