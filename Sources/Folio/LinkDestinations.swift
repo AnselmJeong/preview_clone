@@ -15,14 +15,20 @@ final class LinkDestinations {
     private var names: [String: CGPDFObjectRef]?
     /// The links of a page by their rectangles, with where they lead, by page index.
     private var links: [Int: [(rect: CGRect, destination: PDFDestination?)]] = [:]
-    private var pageIndexes: [OpaquePointer: Int]?
+    private var pageIndexes: [Int: Int]?
 
     init(document: PDFDocument) {
         self.document = document
     }
 
-    /// The place a link inside the document leads to, if it has a page.
+    /// The place a link inside the document leads to, if it has a page. A numbered citation is
+    /// taken to its entry in the reference list, also where the PDF only names the list's page.
     func destination(of link: PDFAnnotation) -> PDFDestination? {
+        guard let destination = linkedDestination(of: link) else { return nil }
+        return referenceEntry(for: link, near: destination) ?? destination
+    }
+
+    private func linkedDestination(of link: PDFAnnotation) -> PDFDestination? {
         if let destination = link.destination ?? (link.action as? PDFActionGoTo)?.destination,
            destination.page != nil {
             return destination
@@ -35,6 +41,56 @@ final class LinkDestinations {
             abs(entry.rect.minX - bounds.minX) < 1.5 && abs(entry.rect.minY - bounds.minY) < 1.5
                 && abs(entry.rect.maxX - bounds.maxX) < 1.5 && abs(entry.rect.maxY - bounds.maxY) < 1.5
         }?.destination
+    }
+
+    // MARK: Reference entries
+
+    private var entries: [String: PDFDestination?] = [:]
+
+    /// The entry of a reference list a numbered citation ("12", "[12]") stands for: the line
+    /// starting with "12." or "[12]" on the page the link leads to or one of the next few,
+    /// provided those pages hold a reference list. Some publishers point every citation at the
+    /// top of the list.
+    private func referenceEntry(for link: PDFAnnotation, near destination: PDFDestination) -> PDFDestination? {
+        guard let source = link.page, let target = destination.page,
+              let text = source.selection(for: link.bounds.insetBy(dx: 0.5, dy: 0.5))?.string?
+                .trimmingCharacters(in: CharacterSet(charactersIn: "[](), \n\t")),
+              (1...4).contains(text.count), text.allSatisfy(\.isASCII), text.allSatisfy(\.isNumber)
+        else { return nil }
+        let start = document.index(for: target)
+        let cacheKey = "\(start):\(text)"
+        if let known = entries[cacheKey] { return known }
+        var found: PDFDestination?
+        if isReferenceList(from: start) {
+            search: for index in start..<min(start + 4, document.pageCount) {
+                guard let page = document.page(at: index), let string = page.string else { continue }
+                for pattern in [#"(?m)^[ \t]*\[?\#(text)(?:\.|\]|\))[ \t]*\S"#, #"(?m)^[ \t]*\#(text)[ \t]+\p{Lu}"#] {
+                    guard let regex = try? NSRegularExpression(pattern: pattern),
+                          let match = regex.firstMatch(in: string, range: NSRange(location: 0, length: (string as NSString).length)),
+                          let selection = page.selection(for: match.range)
+                    else { continue }
+                    let bounds = selection.bounds(for: page)
+                    guard !bounds.isEmpty else { continue }
+                    found = PDFDestination(page: page, at: CGPoint(x: bounds.minX, y: bounds.maxY))
+                    break search
+                }
+            }
+        }
+        entries[cacheKey] = found
+        return found
+    }
+
+    /// Whether a reference list starts on a page or the two before it.
+    private func isReferenceList(from index: Int) -> Bool {
+        let headings = ["references", "bibliography", "literature cited", "works cited", "참고문헌", "literatur"]
+        for i in stride(from: index, through: max(0, index - 2), by: -1) {
+            guard let lines = document.page(at: i)?.string?.lowercased().split(whereSeparator: \.isNewline) else { continue }
+            if lines.contains(where: { line in
+                let trimmed = line.trimmingCharacters(in: .whitespaces)
+                return headings.contains { trimmed == $0 || trimmed.hasSuffix(" " + $0) && trimmed.count <= $0.count + 4 }
+            }) { return true }
+        }
+        return false
     }
 
     // MARK: Reading the PDF
@@ -134,13 +190,13 @@ final class LinkDestinations {
 
     private func pageIndex(of dictionary: CGPDFDictionaryRef) -> Int? {
         if pageIndexes == nil, let pdf = document.documentRef {
-            var indexes: [OpaquePointer: Int] = [:]
+            var indexes: [Int: Int] = [:]
             for number in stride(from: 1, through: pdf.numberOfPages, by: 1) {
-                if let page = pdf.page(at: number)?.dictionary { indexes[page] = number - 1 }
+                if let page = pdf.page(at: number)?.dictionary { indexes[unsafeBitCast(page, to: Int.self)] = number - 1 }
             }
             pageIndexes = indexes
         }
-        return pageIndexes?[dictionary]
+        return pageIndexes?[unsafeBitCast(dictionary, to: Int.self)]
     }
 
     /// The catalog's named destinations: the `/Names /Dests` tree and the older `/Dests` dictionary.
