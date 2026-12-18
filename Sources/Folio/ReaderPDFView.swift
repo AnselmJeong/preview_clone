@@ -103,6 +103,26 @@ final class ReaderPDFView: PDFView {
 
     func closeLinkPreview() { linkPreview.close() }
 
+    /// Reads link destinations PDFKit cannot resolve (older named-destination entries).
+    private var linkDestinations: LinkDestinations?
+
+    /// Where a link inside the document leads, with a page.
+    func destination(of link: PDFAnnotation) -> PDFDestination? {
+        guard let document else { return nil }
+        if linkDestinations?.document !== document { linkDestinations = LinkDestinations(document: document) }
+        return linkDestinations?.destination(of: link)
+    }
+
+    /// A link at a point of the view that PDFKit would not follow, with where it leads.
+    private func unresolvedLink(at location: NSPoint) -> PDFDestination? {
+        guard let page = page(for: location, nearest: false),
+              let link = page.annotation(at: convert(location, to: page)), link.type == "Link",
+              !(link.action is PDFActionURL), !(link.action is PDFActionRemoteGoTo),
+              (link.destination ?? (link.action as? PDFActionGoTo)?.destination)?.page == nil
+        else { return nil }
+        return destination(of: link)
+    }
+
     override func mouseMoved(with event: NSEvent) {
         super.mouseMoved(with: event)
         guard !isCapturing else { return }
@@ -121,6 +141,21 @@ final class ReaderPDFView: PDFView {
         let location = convert(event.locationInWindow, from: nil)
         let plainClick = event.clickCount == 1
             && event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty
+        if plainClick, let destination = unresolvedLink(at: location) {
+            // PDFKit does nothing with these links; follow them here.
+            clickedReference = nil
+            if let page = destination.page {
+                // PDFKit does not go to a place with a part left open: fill it in.
+                let unspecified = CGFloat(kPDFDestinationUnspecifiedValue), point = destination.point
+                if point.y == unspecified || !point.y.isFinite {
+                    go(to: page)
+                } else {
+                    let x = point.x == unspecified || !point.x.isFinite ? page.bounds(for: .cropBox).minX : point.x
+                    go(to: PDFDestination(page: page, at: CGPoint(x: x, y: point.y)))
+                }
+            }
+            return
+        }
         clickedReference = plainClick ? pageReference(at: location) : nil
         super.mouseDown(with: event)
         // PDFKit may follow the mouse until it is released before returning.
