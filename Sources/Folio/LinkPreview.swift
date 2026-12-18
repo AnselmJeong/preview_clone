@@ -182,7 +182,7 @@ final class LinkPreview: NSObject {
     /// A link or page reference at a point of the view that leads somewhere in this document.
     private func target(at location: NSPoint) -> Target? {
         if let link = internalLink(at: location), let page = link.page,
-           let destination = Self.destination(of: link) {
+           let destination = view?.destination(of: link) {
             removeLinkToolTips()
             return Target(id: ObjectIdentifier(link), page: page, bounds: link.bounds, destination: destination)
         }
@@ -203,14 +203,10 @@ final class LinkPreview: NSObject {
     private func internalLink(at location: NSPoint) -> PDFAnnotation? {
         guard let view, let page = view.page(for: location, nearest: false),
               let annotation = page.annotation(at: view.convert(location, to: page)),
-              annotation.type == "Link", let destination = Self.destination(of: annotation),
+              annotation.type == "Link", let destination = view.destination(of: annotation),
               let target = destination.page, target.document === page.document
         else { return nil }
         return annotation
-    }
-
-    static func destination(of link: PDFAnnotation) -> PDFDestination? {
-        link.destination ?? (link.action as? PDFActionGoTo)?.destination
     }
 
     // MARK: The picture
