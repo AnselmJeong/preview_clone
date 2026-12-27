@@ -81,6 +81,8 @@ final class ReaderWindowController: NSWindowController, NSWindowDelegate, NSTool
     private var positionSaveWork: DispatchWorkItem?
     private var pendingConversationID: String?
     private var configured = false
+    /// True until the page view has received focus for the first time (or the chat input asked for it).
+    private var needsInitialFocus = true
 
     // Find state
     private var pendingHits: [PDFSelection] = []
@@ -159,6 +161,7 @@ final class ReaderWindowController: NSWindowController, NSWindowDelegate, NSTool
         if !aiItem.isCollapsed { chatVC.ensureLoaded() }
 
         window?.contentViewController = splitVC
+        window?.initialFirstResponder = pdfView
         window?.setContentSize(NSSize(width: 1100, height: 820))
         windowFrameAutosaveName = "FolioReaderWindow"
     }
@@ -466,6 +469,18 @@ final class ReaderWindowController: NSWindowController, NSWindowDelegate, NSTool
         let zoom: Double? = pdfView.autoScales ? 0 : Double(pdfView.scaleFactor)
         try? store.saveReadingPosition(documentID: rec.id, page: currentPageNumber - 1, zoom: zoom,
                                        displayMode: pdfView.displayMode.rawValue)
+    }
+
+    /// Start with focus on the page, not the chat input or sidebar, so the arrow keys turn pages
+    /// right away. Deferred because SwiftUI and window restoration may move focus as the window
+    /// becomes key. Later activations keep whatever the user focused.
+    func windowDidBecomeKey(_ notification: Notification) {
+        guard needsInitialFocus else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.needsInitialFocus else { return }
+            self.needsInitialFocus = false
+            self.window?.makeFirstResponder(self.pdfView)
+        }
     }
 
     func windowWillClose(_ notification: Notification) {
@@ -807,6 +822,7 @@ final class ReaderWindowController: NSWindowController, NSWindowDelegate, NSTool
     }
 
     func openAISidebar() {
+        needsInitialFocus = false
         chatVC.ensureLoaded()
         if aiItem.isCollapsed {
             aiItem.animator().isCollapsed = false
